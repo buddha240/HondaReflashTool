@@ -37,6 +37,8 @@ public class GForm_Main : DarkForm
     private DarkButton darkButtonJ2534Command;
     private DarkComboBox darkComboBoxUnlockMode;
     private bool BadResponceReceived = false;
+    private bool FlashSucceeded = false;
+    private string FlashMessage = "";       //Result shown to the user when flashing is done
     public Class_Checksums Class_Checksums_0;
     public System.Windows.Forms.Timer Timer1 = new System.Windows.Forms.Timer();
     //public System.Windows.Forms.Timer TimerJ2534 = new System.Windows.Forms.Timer();
@@ -344,27 +346,22 @@ public class GForm_Main : DarkForm
                         byte[] Received = SendJ2534Message(channel, arraySend1, 5, true);
                         if (BadResponceReceived)
                         {
-                            Class_ODB.NegativeResponse negativeResponse = (Class_ODB.NegativeResponse)Received[6];
-                            if (negativeResponse == Class_ODB.NegativeResponse.REQUEST_OUT_OF_RANGE)
+                            if (Received == null)
                             {
-                                //we have responce from ecu, it mean the ecu is connected but just cant proceed to reading VIN
-                                //enable other buttons (read/write & j2534 commands for further use)
-                                this.method_1("We detected the ECU but could not read the VIN!");
-                                this.darkButtonJ2534Command.Enabled = true;
-                                VehicleConnected = true;
-                                SetButtons();
+                                this.Enabled = true;
+                                return;
                             }
-                            this.Enabled = true;
-                            return;
+
+                            //we have responce from ecu, it mean the ecu is connected but just cant proceed to reading VIN
+                            this.method_1("We detected the ECU but could not read the VIN!");
+                            num2 = 1;
                         }
 
                         int num4 = smethod_0(Received, byte_1);
                         if (num4 != -1)
                         {
-                            byte[] bytes = new byte[0x10];
-                            Array.Copy(Received, 8, bytes, 0, 0x10);
-                            this.darkTextBox_1.Text = Encoding.ASCII.GetString(bytes);  //Display VIN number
-                            this.method_1("VIN:" + Encoding.ASCII.GetString(bytes));
+                            this.darkTextBox_1.Text = GetTextFromResponce(Received);  //Display VIN number
+                            this.method_1("VIN:" + this.darkTextBox_1.Text);
                             num2 = 1;
                         }
                         //#############################################################
@@ -376,19 +373,12 @@ public class GForm_Main : DarkForm
                             0x81
                         };
                         Received = SendJ2534Message(channel, arraySend1, 5, true);
-                        if (BadResponceReceived)
-                        {
-                            this.Enabled = true;
-                            return;
-                        }
 
                         int num6 = smethod_0(Received, byte_0);
                         if (num6 != -1)
                         {
-                            byte[] bytes = new byte[0x10];
-                            Array.Copy(Received, 7, bytes, 0, 0x10);
-                            this.darkTextBox_2.Text = Encoding.ASCII.GetString(bytes);   //Display CAL_ID Number
-                            this.method_1("ID:" + Encoding.ASCII.GetString(bytes));
+                            this.darkTextBox_2.Text = GetTextFromResponce(Received);   //Display CAL_ID Number
+                            this.method_1("ID:" + this.darkTextBox_2.Text);
                             this.method_1("Vehicle is Online");
                             num2 = 2;
                         }
@@ -396,7 +386,10 @@ public class GForm_Main : DarkForm
                         if (num2 == 1)
                         {
                             this.method_1("Vehicle is in recovery mode?");
-                            DarkMessageBox.Show(this, "Failed to retrieve vin number, assuming recovery mode, read disabled", "RECOVERY MODE", MessageBoxButtons.OK, MessageBoxIcon.Exclamation);
+                            DarkMessageBox.Show(this, "Failed to retrieve the calibration ID, assuming recovery mode." + Environment.NewLine + "You can still flash a firmware (.rwd) file made for this ECU.", "RECOVERY MODE", MessageBoxButtons.OK, MessageBoxIcon.Exclamation);
+                            this.darkButtonJ2534Command.Enabled = true;
+                            VehicleConnected = true;
+                            SetButtons();
                         }
                         else if (num2 != 2)
                         {
@@ -420,6 +413,17 @@ public class GForm_Main : DarkForm
         }
         this.Enabled = true;
         return;
+    }
+
+    //Get the text (VIN, Calibration ID) that come after the 7 header bytes (0x18,0xDA,0xF1,ECU,0x62,ID,ID)
+    private static string GetTextFromResponce(byte[] Received)
+    {
+        string Text = "";
+        for (int i = 7; i < Received.Length; i++)
+        {
+            if (Received[i] > 0x20 && Received[i] < 0x7F) Text += (char)Received[i];
+        }
+        return Text;
     }
 
     public void method_4(int int_0)
@@ -516,7 +520,7 @@ public class GForm_Main : DarkForm
                 0xF1
             };
 
-            SetCommandText(MessageBytes);
+            if (Logs) SetCommandText(MessageBytes);
 
             //Add the rest of the messages bytes to the final array
             byte[] arrayCommandFinal = new byte[arrayCommand.Length + MessageBytes.Length];
@@ -537,96 +541,57 @@ public class GForm_Main : DarkForm
             channel.SendMessage(messageCommands);
             if (Logs && darkCheckBoxLogsCommands.Checked) this.method_1("Send: " + smethod_1(messageCommands.Data));
 
-            //Receive message
+            //Receive message. Only the frames sent BY the ecu are used: the adapter also gives back an echo of what we send,
+            //and firmware data inside this echo can look like a negative responce
+            byte ServiceID = MessageBytes[0];
             bool SendPendingResp = false;
-            int RetryCount = 0;
-            int RetryMaxCount = (10 * 1000) / 5;   //->Max ~10sec for responce pending, each try take 5ms
-            while (true)
+            int MaxWait = 5000;                  //->5sec to get a responce, 30sec more each time the ecu ask to wait
+            Stopwatch Waited = Stopwatch.StartNew();
+            while (Waited.ElapsedMilliseconds < MaxWait)
             {
-                if (SendPendingResp && Logs) this.method_1("Waiting for responce..");
-                if (RetryCount >= RetryMaxCount)
+                GetMessageResults messagesReceived = channel.GetMessages(1, 200);
+                if (messagesReceived.Messages.Length == 0) Thread.Sleep(2);
+
+                foreach (SAE.J2534.Message message3 in messagesReceived.Messages)
                 {
-                    this.method_1("Timeout waiting for response");
-                    BadResponceReceived = true;
-                    break;
-                }
+                    byte[] Data = message3.Data;
+                    if (Data.Length < 5 || Data[2] != 0xF1 || Data[3] != ECU_Byte) continue;
 
-                GetMessageResults messagesReceived = channel.GetMessages(receivelenght, 1000);
-
-                if (messagesReceived.Result.IsOK() ||
-                    (messagesReceived.Result.IsNotOK() && messagesReceived.Messages.Length > 0 && messagesReceived.Messages.Length != receivelenght))
-                {
-                    int IndexReceived = 1;
-                    foreach (SAE.J2534.Message message3 in messagesReceived.Messages)
+                    //Negative Responce -> 0x7F, ServiceID, Reason
+                    if (Data[4] == 0x7F)
                     {
-                        //Gather Negative Responce
-                        int num2 = smethod_2(message3.Data, this.byte_5, 0); //looking for 0x11, 0x7F
-                        if (num2 > 0)
-                        {
-                            for (int k = 0; k < 2; k++)
-                            {
-                                this.byte_6[k] = message3.Data[k + num2 + 2];   //0x27, 0x35
-                            }
-                            Class_ODB.Mode mode = (Class_ODB.Mode)this.byte_6[0];
-                            string str2 = mode.ToString();
-                            Class_ODB.NegativeResponse negativeResponse = (Class_ODB.NegativeResponse)this.byte_6[1];
+                        if (Data.Length < 7 || Data[5] != ServiceID) continue;
+                        if (Logs && darkCheckBoxLogsCommands.Checked) this.method_1("Received:" + smethod_1(Data));
 
-                            // wait for another message if response pending
-                            if (this.byte_6[1] == 0x78)
-                            {
-                                if (Logs && darkCheckBoxLogsCommands.Checked) this.method_1("Received:" + smethod_1(message3.Data));
-                                if (!SendPendingResp && Logs) this.method_1("Response pending...");
-                                SendPendingResp = true;
-                                receivelenght = 1;
-                                Thread.Sleep(5);
-                                RetryCount++;
-                                continue;
-                            }
-                            else
-                            {
-                                if (Logs && darkCheckBoxLogsCommands.Checked) this.method_1("Received:" + smethod_1(message3.Data));
-                                this.method_1("BAD Response: " + str2 + "|" + negativeResponse.ToString());
-                                BadResponceReceived = true;
-                                //break;
-                                return message3.Data; //still return the responce
-                            }
-                        }
-                        if (IndexReceived >= receivelenght)
+                        // wait for another message if response pending
+                        if (Data[6] == 0x78)
                         {
-                            if (Logs && darkCheckBoxLogsCommands.Checked) this.method_1("Received:" + smethod_1(message3.Data));
-                            return message3.Data;
-                        }
-                        IndexReceived++;
-                    }
-                }
-
-
-                if (messagesReceived.Result.IsNotOK())
-                {
-                    if (SendPendingResp)
-                    {
-                        Thread.Sleep(5);
-                        RetryCount++;
-                        continue;
-                    }
-                    else
-                    {
-                        //Retry receiving 1x responce before fully return null responce
-                        if (receivelenght > 1 && messagesReceived.Messages.Length == 0)
-                        {
-                            receivelenght = 1;
+                            if (!SendPendingResp && Logs) this.method_1("Response pending...");
+                            SendPendingResp = true;
+                            MaxWait = 30000;
+                            Waited.Restart();
                             continue;
                         }
-                        //return null responce
-                        this.method_1("Result NOT OK!!");
+
+                        this.method_1("BAD Response: " + ((Class_ODB.Mode)Data[5]).ToString() + "|" + ((Class_ODB.NegativeResponse)Data[6]).ToString());
                         BadResponceReceived = true;
-                        break;
+                        return Data; //still return the responce
                     }
+
+                    //Positive Responce -> ServiceID + 0x40
+                    if (Data[4] != (byte)(ServiceID + 0x40)) continue;
+                    if (ServiceID == 0x36 && (Data.Length < 6 || Data[5] != MessageBytes[1])) continue; //responce of another block
+                    if (Logs && darkCheckBoxLogsCommands.Checked) this.method_1("Received:" + smethod_1(Data));
+                    return Data;
                 }
             }
+
+            this.method_1("Timeout waiting for response");
+            BadResponceReceived = true;
         }
         catch (Exception ex)
         {
+            BadResponceReceived = true;
             this.method_1("--------------------------------------");
             this.method_1("Could not send J2534 message with error: " + Environment.NewLine + ex);
         }
@@ -647,7 +612,7 @@ public class GForm_Main : DarkForm
 
                         bool ECU_Unlocked = false;
 
-                        device.SetProgrammingVoltage(Pin.PIN_12, 5000);
+                        SetPin12Voltage(device, 5000);
                         //################################################################
                         //Unlocking ECU before performing any actions
                         byte[] arraySend1 = new byte[] { 0x10, 0x03 };
@@ -696,7 +661,7 @@ public class GForm_Main : DarkForm
                             }
                         }
                         //################################################################
-                        if (array6[0] != 0)
+                        if (array6.Any(SeedByte => SeedByte != 0))
                         {
                             uint value = 0;
                             if (!TwoBytesMode) value = Class_Cypher.GetKey41(BitConverter.ToUInt32(array6, 0), b);
@@ -756,7 +721,7 @@ public class GForm_Main : DarkForm
                             TimeSpan timeSpan = TimeSpan.FromMilliseconds((double)stopwatch.ElapsedMilliseconds);
                             this.method_1("Successfully read " + this.byte_7.Length + " bytes within flash memory in " + timeSpan.Minutes + ":" + timeSpan.Seconds);
                             this.backgroundWorker_1.ReportProgress(0);
-                            device.SetProgrammingVoltage(Pin.PIN_12, -1);
+                            SetPin12Voltage(device, -1);
                         }
                     }
                 }
@@ -1172,6 +1137,10 @@ public class GForm_Main : DarkForm
                     this.backgroundWorker_0.RunWorkerCompleted += new RunWorkerCompletedEventHandler(this.method_19);
                     this.backgroundWorker_0.RunWorkerAsync();
                 }
+                else
+                {
+                    this.Enabled = true;
+                }
             }
             else
             {
@@ -1297,8 +1266,12 @@ public class GForm_Main : DarkForm
                 }
                 WritingBinaryMode = false;
 
-                //Decrypt firmware file and get needed variable (Decryption byte)
-                Class_RWD.LoadRWD(dialog.FileName, false, false, true, true);
+                //Load firmware file and verify it BEFORE anything is erased
+                if (!CheckFirmwareBeforeFlash(dialog.FileName))
+                {
+                    this.Enabled = true;
+                    return;
+                }
 
                 //###############################
                 //Get Checksum and Fix it -> checksums of rwd files should mostly always be fixed, no need to fix them!
@@ -1316,12 +1289,79 @@ public class GForm_Main : DarkForm
                     this.backgroundWorker_0.RunWorkerCompleted += new RunWorkerCompletedEventHandler(this.method_19);
                     this.backgroundWorker_0.RunWorkerAsync();
                 }
+                else
+                {
+                    this.Enabled = true;
+                }
             }
             else
             {
                 this.Enabled = true;
             }
         }
+    }
+
+    private bool CheckFirmwareBeforeFlash(string ThisFile)
+    {
+        string ThisECU = darkTextBox_2.Text;
+        string Problem = "";
+        try
+        {
+            Class_RWD.LoadRWD(ThisFile, false, false, true, true);
+            Problem = Class_RWD.GetFlashProblem(ThisECU, ECU_Byte);
+        }
+        catch (Exception ex)
+        {
+            Problem = "This file can't be read: " + ex.Message;
+        }
+
+        if (Problem != "")
+        {
+            this.method_1("Flash refused: " + Problem);
+            DarkMessageBox.Show(this, Problem + Environment.NewLine + Environment.NewLine + "Nothing was sent to the ECU.", "Flash refused", MessageBoxButtons.OK, MessageBoxIcon.Hand);
+            return false;
+        }
+
+        if (ThisECU == "")
+        {
+            DialogResult result = DarkMessageBox.Show(this, "The ECU can't tell its calibration ID, so this file can't be matched with your car." + Environment.NewLine + "File supports: " + string.Join(", ", Class_RWD.SuppportedVersions) + Environment.NewLine + "Are you sure this file is for your ECU?", "Unknown ECU", MessageBoxButtons.YesNo, MessageBoxIcon.Exclamation);
+            if (result != DialogResult.Yes) return false;
+        }
+
+        this.method_1("Firmware file verified for this ECU");
+        return true;
+    }
+
+    //Some adapters can't output a voltage on pin 12 (ex: OBDX Pro VX), this must not stop the reading or the flashing
+    private void SetPin12Voltage(Device device, int MilliVolts)
+    {
+        try
+        {
+            device.SetProgrammingVoltage(Pin.PIN_12, MilliVolts);
+        }
+        catch (Exception ex)
+        {
+            this.method_1("Pin 12 voltage not set by this adapter, continuing without it (" + ex.Message + ")");
+        }
+    }
+
+    //Return false when the battery is too low to flash. Some adapters can't measure it, flashing is allowed with these
+    private bool IsBatteryGood(Device device)
+    {
+        int MilliVolts = 0;
+        try
+        {
+            MilliVolts = device.MeasureBatteryVoltage();
+        }
+        catch { }
+
+        if (MilliVolts < 6000)
+        {
+            this.method_1("Battery voltage can't be measured with this adapter");
+            return true;
+        }
+        this.method_1("Battery voltage: " + (MilliVolts / 1000.0).ToString("0.0") + "V");
+        return MilliVolts >= 12000;
     }
 
     private Channel LoadJ2534Channel(Channel channel)
@@ -1363,6 +1403,8 @@ public class GForm_Main : DarkForm
 
     private void backgroundWorker_0_DoWork_1(object sender, DoWorkEventArgs e)
     {
+        FlashSucceeded = false;
+        FlashMessage = "Flashing did not start, nothing was erased." + Environment.NewLine + "Look at the logs for the reason.";
         using (API api = APIFactory.GetAPI(J2534AdapterName))
         {
             try
@@ -1375,7 +1417,13 @@ public class GForm_Main : DarkForm
 
                         bool ECU_Unlocked = false;
 
-                        device.SetProgrammingVoltage(Pin.PIN_12, 5000);
+                        if (!IsBatteryGood(device))
+                        {
+                            FlashMessage = "Battery voltage is under 12.0V, nothing was erased." + Environment.NewLine + "Connect a battery charger and try again.";
+                            return;
+                        }
+
+                        SetPin12Voltage(device, 5000);
                         //################################################################
                         //Unlocking ECU before performing any actions
                         byte[] arraySend1 = new byte[] { 0x10, 0x03 };
@@ -1424,11 +1472,11 @@ public class GForm_Main : DarkForm
                             }
                         }
                         //################################################################
-                        if (array6[0] != 0)
+                        if (array6.Any(SeedByte => SeedByte != 0))
                         {
                             uint value = 0;
                             if (!TwoBytesMode) value = Class_Cypher.GetKey41(BitConverter.ToUInt32(array6, 0), b);
-                            else value = Class_Cypher.GetKey01(array6, darkTextBox_2.Text);
+                            else value = Class_Cypher.GetKey01(array6, darkTextBox_2.Text, WritingBinaryMode ? "" : Class_RWD.GetUnlockKey(darkTextBox_2.Text));
 
                             byte[] bytes = BitConverter.GetBytes(value);
                             this.method_1("Security Request - Key to Send:" + smethod_1(bytes));
@@ -1484,7 +1532,7 @@ public class GForm_Main : DarkForm
                         }
                         else
                         {
-                            device.SetProgrammingVoltage(Pin.PIN_12, 5000);
+                            SetPin12Voltage(device, 5000);
                             Stopwatch stopwatch = new Stopwatch();
 
                             bool FlashedECU = false;
@@ -1500,6 +1548,7 @@ public class GForm_Main : DarkForm
                                 if (Received != null) this.method_1("Programming Mode Set!");
                                 //###################
                                 //Erase Memory
+                                FlashMessage = "FLASHING FAILED, the ECU has no working firmware right now!" + Environment.NewLine + "Keep the battery charger connected and the ignition ON, then flash the same file again." + Environment.NewLine + "If the ECU does not answer, turn the ignition OFF then ON, connect again and flash the same file.";
                                 arraySend1 = new byte[] {0x31, 0x01, 0xFF, 0x00};
                                 Received = SendJ2534Message(channel, arraySend1, 3, true);
                                 if (BadResponceReceived) return;
@@ -1573,6 +1622,7 @@ public class GForm_Main : DarkForm
                                     // account for service id and block sequence count (one byte each)
                                     var block_size = max_num_bytes;
                                     var chunk_size = block_size - 2;
+                                    if (chunk_size < 1) throw new Exception("invalid max_num_bytes: " + max_num_bytes);
                                     var cnt = 0;
 
                                     //Perform Write firmware to ECU
@@ -1582,7 +1632,7 @@ public class GForm_Main : DarkForm
                                     for (int i = 0; i < Class_RWD._firmware_encrypted.Length; i += chunk_size)
                                     {
                                         cnt += 1;
-                                        byte[] chunk = Class_RWD.Slice(Class_RWD._firmware_encrypted, i, i + chunk_size);
+                                        byte[] chunk = Class_RWD.Slice(Class_RWD._firmware_encrypted, i, Math.Min(i + chunk_size, Class_RWD._firmware_encrypted.Length));
 
                                         byte bsct = (byte) (cnt & 0xFF);
                                         arraySend1 = new byte[]
@@ -1606,15 +1656,24 @@ public class GForm_Main : DarkForm
                                         }
 
                                         Received = SendJ2534Message(channel, arrayCommandFinal, 3, false);
+                                        if (BadResponceReceived)
+                                        {
+                                            this.method_1("Flash stopped at 0x" + i.ToString("X") + ", the ECU did not accept the data!");
+                                            return;
+                                        }
                                         int Percent = ((i * 100) / Class_RWD._firmware_encrypted.Length);
                                         this.method_5(Percent);
 
-                                        TimeSpan timeSpanRemain = TimeSpan.FromTicks(DateTime.Now.Subtract(now).Ticks * ((long)Class_RWD._firmware_encrypted.Length - (long)((ulong)(i + 1U))) / (long)((ulong)(i + 1U)));
-                                        SetText2("Time Remaining:" + string.Format("{0:mm\\:ss}", timeSpanRemain));
-                                        SetUploadRate(i);
+                                        //A display problem must never stop a flash that is already started
+                                        try
+                                        {
+                                            TimeSpan timeSpanRemain = TimeSpan.FromTicks(DateTime.Now.Subtract(now).Ticks * ((long)Class_RWD._firmware_encrypted.Length - (long)((ulong)(i + 1U))) / (long)((ulong)(i + 1U)));
+                                            SetText2("Time Remaining:" + string.Format("{0:mm\\:ss}", timeSpanRemain));
+                                            SetUploadRate(i);
+                                        }
+                                        catch { }
                                     }
                                     this.method_1("Flash finished!");
-                                    FlashedECU = true;
                                     stopwatch.Stop();
                                 }
                             }
@@ -1623,6 +1682,11 @@ public class GForm_Main : DarkForm
 
                             if (WritingBinaryMode)
                             {
+                                if (byte_ToWrite.Length < 1015808)
+                                {
+                                    this.method_1("This file is too small to be a full binary!");
+                                    return;
+                                }
                                 stopwatch.Start();
                                 this.WriteROMtoECU(channel, byte_ToWrite, this.backgroundWorker_0);
                                 FlashedECU = true;
@@ -1632,16 +1696,18 @@ public class GForm_Main : DarkForm
                             if (!WritingBinaryMode)
                             {
                                 //Request transfer exit && routine control: check dependencies
-                                this.method_13_Close(channel);
+                                FlashedECU = this.method_13_Close(channel);
                             }
 
                             if (FlashedECU)
                             {
                                 TimeSpan timeSpan = TimeSpan.FromMilliseconds((double)stopwatch.ElapsedMilliseconds);
-                                this.method_1("Successfully write " + this.byte_7.Length + " bytes within flash memory in " + timeSpan.Minutes + ":" + timeSpan.Seconds);
+                                this.method_1("Successfully write " + (WritingBinaryMode ? 1015808 : Class_RWD._firmware_encrypted.Length) + " bytes within flash memory in " + timeSpan.Minutes + ":" + timeSpan.Seconds);
+                                FlashSucceeded = true;
+                                FlashMessage = "Flash Finished writing!";
                             }
                             this.backgroundWorker_0.ReportProgress(0);
-                            device.SetProgrammingVoltage(Pin.PIN_12, -1);   //Set 0V on Pin12
+                            SetPin12Voltage(device, -1);   //Set 0V on Pin12
                         }
                     }
                 }
@@ -1682,25 +1748,17 @@ public class GForm_Main : DarkForm
         this.method_13_Close(channel_0);
     }
 
-    public void method_13_Close(Channel channel_0)
+    //Return true when the ecu accept the end of the transfer and the new firmware
+    public bool method_13_Close(Channel channel_0)
     {
-        byte[] arraySend1 = new byte[] {0x37};
-        byte[] buffer2 = new byte[] { ECU_Byte, 0x77 };
+        SendJ2534Message(channel_0, new byte[] { 0x37 }, 3, true);
+        if (BadResponceReceived) return false;
+        this.method_1("Transfer Exited");
 
-        byte[] Received = SendJ2534Message(channel_0, arraySend1, 3, true);
-        if (BadResponceReceived) return;
-
-        if (Received != null)
-        {
-            int num3 = smethod_2(Received, buffer2, 0);
-            if (num3 > 0) this.method_1("Transfer Exited");
-
-            arraySend1 = new byte[] {0x31, 0x01, 0xff, 0x01};
-            Received = SendJ2534Message(channel_0, arraySend1, 3, true);
-            if (BadResponceReceived) return;
-
-            if (Received != null) this.method_1("Routine control check dependencies");
-        }
+        byte[] Received = SendJ2534Message(channel_0, new byte[] { 0x31, 0x01, 0xff, 0x01 }, 3, true);
+        if (BadResponceReceived) return false;
+        this.method_1("Routine control check dependencies: " + smethod_1(Received));
+        return true;
     }
 
     public void method_14_Write(Channel channel_0, byte[] byte_5X, int int_23, byte byte_6X, int int_24, int int_25 = -1)
@@ -1766,7 +1824,8 @@ public class GForm_Main : DarkForm
         }*/
         Thread.Sleep(4000);
         this.Enabled = true;
-        DarkMessageBox.Show(this, "Flash Finished writing!");
+        if (FlashSucceeded) DarkMessageBox.Show(this, FlashMessage);
+        else DarkMessageBox.Show(this, FlashMessage, "Flash failed", MessageBoxButtons.OK, MessageBoxIcon.Hand);
 
         //Connect again to ecu
         darkButton1_Click(null, null);
@@ -2387,7 +2446,6 @@ public class GForm_Main : DarkForm
         127
     };
 
-    private byte[] byte_6 = new byte[2];
     private byte[] byte_7;
 
     private static byte[] byte_8 = new byte[]

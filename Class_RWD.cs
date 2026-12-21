@@ -23,6 +23,8 @@ static class Class_RWD
     public static byte[] EncodersBytes = new byte[] { };   //Used to encode bin to rwd
     public static byte[] RWD_encrypted_StartFile = new byte[] { };   //Used to encode bin to rwd
     public static byte BootloaderSum = 0;
+    public static byte FileEcuByte = 0;            //CAN address of the module this .rwd file is made for (0x10=manual, 0x11=automatic)
+    public static bool FileChecksumGood = false;   //true when the 4 bytes checksum at the end of the .rwd file match
 
     private static GForm_Main GForm_Main_0;
 
@@ -288,6 +290,8 @@ static class Class_RWD
         size = 0;
         _firmware_encrypted = new byte[] { };
         _keys = new byte[] { };
+        FileEcuByte = 0;
+        FileChecksumGood = false;
 
         if (Path.GetExtension(f_name).ToLower().Contains("gz")) data = Decompress(f_name);
         else data = File.ReadAllBytes(f_name);
@@ -422,6 +426,12 @@ static class Class_RWD
 
         _firmware_encrypted = firmware;
         _keys = headers5;
+        FileEcuByte = headers2[0];
+
+        //The checksum is stored in little endian, it's the sum of all the bytes that come before it
+        uint FileSum = 0;
+        for (int i = 0; i < data.Length - 4; i++) FileSum += data[i];
+        FileChecksumGood = (FileSum == BitConverter.ToUInt32(data, data.Length - 4));
 
         //Get supported versions and supported firmwares keys
         int VersionsCount = (headers3.Length / 16);
@@ -549,9 +559,8 @@ static class Class_RWD
         {
             foreach (byte[] fc in firmware_candidates)
             {
-                //Checksum location for SH7058 1mb rom file are located at 0x8400, it's a 1byte sum calculated from negative sum of the full binary
-                //Since we are missing the bootloader section of the full binary we have to remove the section 0x0000 to 0x8000(Start_Address)
-                //we can calculate what was the 'sum' of the bootloader by subtracting the 'sum' of the decrypted firmware!
+                //Checksum location for SH7058 1mb rom file are located at 0x8400, it's a 1byte sum that make the sum of the
+                //whole firmware section (everything after the bootloader) equal to 0x00. The bootloader section is not part of it.
 
                 if (fc.Length - 1 == 0xF7FFF || fc.Length - 1 == 0x1EFFFF || fc.Length - 1 == 0x26FFFF)
                 {
@@ -560,27 +569,8 @@ static class Class_RWD
                     {
                         if (fc.Length - 1 == 0xF7FFF) CheckLocation -= 0x8000;
                         if (fc.Length - 1 == 0x1EFFFF || fc.Length - 1 == 0x26FFFF) CheckLocation -= 0x10000;
-                        byte num = GetBootloaderSum(fc, CheckLocation);
-                        byte num2 = GetChecksumFWBin(fc, CheckLocation);
-                        int ThisSumInt = num;
-                        ThisSumInt += num2;
-                        if (ThisSumInt >= 256) ThisSumInt -= 255;
-                        byte ThisSum = (byte)ThisSumInt;
-                        byte chk = fc[CheckLocation];
-                        Console.WriteLine("chk: " + chk.ToString("X2"));
-                        Console.WriteLine("num: " + num.ToString("X2"));
-                        Console.WriteLine("num2: " + num2.ToString("X2"));
-                        Console.WriteLine("ThisSum: " + ThisSum.ToString("X2"));
-                        if (chk == ThisSum)
-                        {
-                            GForm_Main_0.method_1("checksums good!");
-                            BootloaderSum = num;
-                            GForm_Main_0.method_1("Bootloader Sum are 0x" + BootloaderSum.ToString("X"));
-                        }
-                        else
-                        {
-                            GForm_Main_0.method_1("checksums bad, could not get bootloader sum!");
-                        }
+                        if (fc[CheckLocation] == GetChecksumFWBin(fc, CheckLocation)) GForm_Main_0.method_1("checksums good!");
+                        else GForm_Main_0.method_1("checksums bad!");
                     }
                 }
             }
@@ -660,52 +650,84 @@ static class Class_RWD
         }
     }
 
-    public static byte GetBootloaderSum(byte[] FWFileBytes, int CheckLocation)
-    {
-        //###############################
-        //Get Checksum (sum)
-        byte[] BufferBytes = FWFileBytes;
-        byte num = BufferBytes[CheckLocation];
-        byte num2 = GetChecksumFWBin(BufferBytes, CheckLocation);
-        //Console.WriteLine("Val1: " + num.ToString("X"));
-        //Console.WriteLine("Val2: " + num2.ToString("X"));
-        int BTSum = num;
-        BTSum -= num2;
-        if (BTSum < 0) BTSum += 255;
-        return (byte) BTSum;
-    }
-
-    //#############################################################################################
-    //#############################################################################################
-    /*public static byte GetChecksumFWBin(byte[] byte_1, int CheckLocation)
-    {
-        int b = 0;
-        for (int i = 0; i < byte_1.Length; i++)
-        {
-            if (i != CheckLocation)
-            {
-                b += byte_1[i];
-                if (b >= 256) b -= 255;
-            }
-        }
-        return (byte) b;
-    }*/
-
+    //Get the checksum byte that make the 8bit sum of the firmware section (without bootloader) equal to 0x00
     public static byte GetChecksumFWBin(byte[] byte_1, int CheckLocation)
     {
-        int b = 0;
+        byte b = 0;
         for (int i = 0; i < byte_1.Length; i++)
         {
-            if (i != CheckLocation)
+            if (i != CheckLocation) b = unchecked((byte)(b - byte_1[i]));
+        }
+        return b;
+    }
+
+    //######################################################################################################
+    //######################################################################################################
+    //Get the 6 bytes unlock key (0x27,0x01) that the loaded .rwd file list for this ECU.
+    //When the ECU can't tell its name (recovery), use the first key of the file.
+    public static string GetUnlockKey(string ThisECU)
+    {
+        for (int i = 0; i < SuppportedVersions.Length; i++)
+        {
+            if (SuppportedVersions[i] == ThisECU) return SuppportedFWKeys[i];
+        }
+        if (ThisECU == "" && SuppportedFWKeys.Length > 0) return SuppportedFWKeys[0];
+        return "";
+    }
+
+    //Everything that can be verified BEFORE erasing the ECU. Return "" when the loaded .rwd file is safe to send,
+    //otherwise return the reason why it's not. ThisECU is empty when the ECU can't tell its name (recovery).
+    public static string GetFlashProblem(string ThisECU, byte ThisEcuByte)
+    {
+        if (_firmware_encrypted.Length == 0 || _keys.Length != 3) return "This is not a compatible .rwd firmware file.";
+        if (!FileChecksumGood) return "The .rwd file is damaged (file checksum is wrong). Download it or build it again.";
+        if (_firmware_encrypted.Length != size) return "The .rwd file is incomplete (0x" + _firmware_encrypted.Length.ToString("X") + " bytes instead of 0x" + size.ToString("X") + ").";
+
+        if (FileEcuByte != ThisEcuByte)
+        {
+            return "This file is made for the module 0x" + FileEcuByte.ToString("X2") + " but the selected platform is 0x" + ThisEcuByte.ToString("X2") + "." + Environment.NewLine + "(0x10 = manual transmission, 0x11 = automatic transmission)";
+        }
+
+        if (ThisECU != "" && !SuppportedVersions.Contains(ThisECU))
+        {
+            return "This file is not made for your ECU." + Environment.NewLine + "Your ECU: " + ThisECU + Environment.NewLine + "File supports: " + string.Join(", ", SuppportedVersions);
+        }
+
+        //Honda 1Mb firmwares always have a 8bit sum of 0x00, the ECU verify it after flashing
+        if (start == 0x8000 && size == 0xF8000)
+        {
+            byte[] Decrypted = DecryptKnownCiphers();
+            if (Decrypted == null) return "The firmware inside this file can't be decrypted, so it can't be verified.";
+            byte Sum = 0;
+            foreach (byte b in Decrypted) Sum = unchecked((byte)(Sum + b));
+            if (Sum != 0) return "The firmware checksum inside this file is wrong." + Environment.NewLine + "Open the .bin in the ROM Editor, save it to fix the checksum, then build the .rwd again.";
+        }
+
+        return "";
+    }
+
+    //Decrypt the loaded firmware with the known ciphers, return null if none of them gives a readable part number
+    private static byte[] DecryptKnownCiphers()
+    {
+        if (SuppportedVersions.Length == 0 || SuppportedVersions[0].Length < 9) return null;
+        string Prefix = SuppportedVersions[0].Substring(0, 9);  //ex: 37805-RP3
+
+        string[] k = new string[] { _keys[0].ToString("x2"), _keys[1].ToString("x2"), _keys[2].ToString("x2") };
+        string[][] KeysOrders = new string[][] { new string[] { k[2], k[1], k[0] }, k };
+        string[] Operators = new string[] { "^+-", "+^+", "++^", "^^-" };
+
+        foreach (string[] Keys in KeysOrders)
+        {
+            foreach (string Op in Operators)
             {
-                b -= byte_1[i];
-                if (b < 0) b += 255;
+                byte[] Decoder = _get_decoder(Keys[0], Keys[1], Keys[2], Op[0].ToString(), Op[1].ToString(), Op[2].ToString());
+                byte[] Decrypted = new byte[_firmware_encrypted.Length];
+                for (int i = 0; i < Decrypted.Length; i++) Decrypted[i] = Decoder[_firmware_encrypted[i]];
+                if (Encoding.GetEncoding(28591).GetString(Decrypted).IndexOf(Prefix, StringComparison.Ordinal) >= 0) return Decrypted;
             }
         }
-        return (byte)b;
+        return null;
     }
-    //#############################################################################################
-    //#############################################################################################
 
     public static byte[] Push(byte[] bArray, byte[] newBytes)
     {
