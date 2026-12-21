@@ -30,7 +30,14 @@ public class Class_Cypher
         return k1;
     }
 
-    public static void CheckForKeyBytes(string ThisECU)
+    private static void SetKeyBytes(byte[] KeysBytes)
+    {
+        Key1 = new byte[2] { KeysBytes[0], KeysBytes[1] };
+        Key2 = new byte[2] { KeysBytes[2], KeysBytes[3] };
+        Key3 = new byte[2] { KeysBytes[4], KeysBytes[5] };
+    }
+
+    public static void CheckForKeyBytes(string ThisECU, string FileKey)
     {
         if (ThisECU != "")
         {
@@ -42,24 +49,15 @@ public class Class_Cypher
                 {
                     if (ThisLine.Contains(ThisECU))
                     {
-                        string[] SplittedLine = ThisLine.Split('|');
-                        byte[] KeysBytes = StringToByteArray(SplittedLine[1]);
-
-                        Key1[0] = KeysBytes[0];
-                        Key1[1] = KeysBytes[1];
-
-                        Key2[0] = KeysBytes[2];
-                        Key2[1] = KeysBytes[3];
-
-                        Key3[0] = KeysBytes[4];
-                        Key3[1] = KeysBytes[5];
-
-                        //GForm_Main.method_1("Firmware keys bytes found!" + Environment.NewLine);
+                        SetKeyBytes(StringToByteArray(ThisLine.Split('|')[1]));
                         return;
                     }
                 }
             }
         }
+
+        //Unknown ECU or ECU in recovery, use the key from the .rwd file that is about to be flashed
+        if (FileKey.Length == 12) SetKeyBytes(StringToByteArray(FileKey));
     }
 
     public static byte[] StringToByteArray(string hex)
@@ -70,9 +68,9 @@ public class Class_Cypher
                          .ToArray();
     }
 
-    public static UInt16 GetKey01(byte[] SeedTwoBytes, string ThisECU)
+    public static UInt16 GetKey01(byte[] SeedTwoBytes, string ThisECU, string FileKey = "")
     {
-        CheckForKeyBytes(ThisECU);
+        CheckForKeyBytes(ThisECU, FileKey);
 
         UInt16 s = ToUInt16BE(SeedTwoBytes);
         UInt16 k0 = ToUInt16BE(Key1);

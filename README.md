@@ -79,6 +79,8 @@ Common's J2534 adapters such as the GNA600, Mongoose, Tactrix Openport 2.0 (also
 |------|---------|---------|
 | Honda & Acura | 2007+ | All Models?? |
 
+2009 Honda Fit: see the [step by step guide](FIT_2009.md).
+
 # Compatible Cars (using unlock 0x27,0x41)
 
 | Car Model | Year(s) | Algorithm Byte | Key1 Bytes | Key2 Bytes |

@@ -20,18 +20,22 @@ public class Class_Checksums
         GForm_Main_0 = GForm_Main_1;
     }
 
+    //Get the checksum byte that make the 8bit sum of the area (Start to the end of the file) equal to 0x00
     public byte GetChecksumArea(byte[] byte_1, int Start, int ChecksumLocation)
     {
-        int BB = 0;
+        byte b = 0;
         for (int i = Start; i < byte_1.Length; i++)
         {
-            if (i != ChecksumLocation)
-            {
-                BB -= byte_1[i];
-                if (BB < 0) BB += 255;
-            }
+            if (i != ChecksumLocation) b = unchecked((byte)(b - byte_1[i]));
         }
-        return (byte) BB;
+        return b;
+    }
+
+    //Size of the bootloader at the start of a full binary, it's not part of the checksum
+    private static int GetBootloaderSize(int FullBinLength)
+    {
+        if (FullBinLength == 0x100000) return 0x8000;
+        return 0x10000;
     }
 
     public int GetChecksumLocationThisECU(string ThisECU)
@@ -105,7 +109,7 @@ public class Class_Checksums
         }
 
         byte num = BufferBytes[CheckLocation];
-        byte num2 = GetChecksumArea(BufferBytes, 0, CheckLocation);
+        byte num2 = GetChecksumArea(BufferBytes, GetBootloaderSize(BufferBytes.Length), CheckLocation);
         if (num != num2)
         {
             GForm_Main_0.method_1("Checksum miss match.");
@@ -131,52 +135,21 @@ public class Class_Checksums
             GForm_Main_0.method_1("Checksum location not found!");
             return BufferBytes;
         }
-        int CheckLocationInBIN = CheckLocation;
 
-        if (FWFileBytes.Length - 1 == 0xF7FFF || FWFileBytes.Length - 1 == 0xFFFFF) CheckLocation -= 0x8000;
-        if (FWFileBytes.Length - 1 == 0x1EFFFF || FWFileBytes.Length - 1 == 0x1FFFFF ||
-            FWFileBytes.Length - 1 == 0x26FFFF || FWFileBytes.Length - 1 == 0x27FFFF) CheckLocation -= 0x10000;
+        //The checksum location is for a full binary, the bootloader section is missing from this file
+        CheckLocation -= GetBootloaderSize(FWFileBytes.Length + 0x8000);
 
-        if (FWFileBytes.Length - 1 == 0xF7FFF) CheckLocationInBIN -= 0x8000;
-        if (FWFileBytes.Length - 1 == 0x1EFFFF || FWFileBytes.Length - 1 == 0x1FFFFF) CheckLocationInBIN -= 0x10000;
-
-        //Console.WriteLine("Checksum location: " + CheckLocation.ToString("X"));
-        //Console.WriteLine("Checksum locationin bin: " + CheckLocationInBIN.ToString("X"));
-
-        //Remake/remove bootloader section in case the bytes array is a full binary
-        byte[] BufferBytesForChecking = new byte[] { };
-        if (FWFileBytes.Length - 1 == 0xFFFFF)
-        {
-            BufferBytesForChecking = new byte[FWFileBytes.Length - 0x8000];
-            for (int i = 0; i < BufferBytesForChecking.Length; i++) BufferBytesForChecking[i] = FWFileBytes[i + 0x8000];
-        }
-        if (FWFileBytes.Length - 1 == 0x26FFFF || FWFileBytes.Length - 1 == 0x27FFFF)
-        {
-            BufferBytesForChecking = new byte[FWFileBytes.Length - 0x10000];
-            for (int i = 0; i < BufferBytesForChecking.Length; i++) BufferBytesForChecking[i] = FWFileBytes[i + 0x10000];
-        }
-
-        byte num = Class_RWD.BootloaderSum;
-        byte num2 = Class_RWD.GetChecksumFWBin(BufferBytesForChecking, CheckLocation);
-
-        int ThisSum = num;
-        ThisSum += num2;
-        if (ThisSum >= 256) ThisSum -= 255;
-
-        byte chk = BufferBytes[CheckLocationInBIN];
-        /*Console.WriteLine("Bootsum: " + num.ToString("X"));
-        Console.WriteLine("FileSum: " + num2.ToString("X"));
-        Console.WriteLine("ThisSum: " + ThisSum.ToString("X"));
-        Console.WriteLine("ThisCheck: " + chk.ToString("X"));*/
-        if (chk != (byte) ThisSum)
+        byte num = BufferBytes[CheckLocation];
+        byte num2 = GetChecksumArea(BufferBytes, 0, CheckLocation);
+        if (num != num2)
         {
             GForm_Main_0.method_1("Checksum miss match.");
-            BufferBytes[CheckLocationInBIN] = (byte) ThisSum;
-            GForm_Main_0.method_1("Checksum fixed at 0x" + CheckLocation.ToString("X") + " | Checksum: 0x" + ThisSum.ToString("X2"));
+            BufferBytes[CheckLocation] = num2;
+            GForm_Main_0.method_1("Checksum fixed at 0x" + CheckLocation.ToString("X") + " | Checksum: 0x" + num2.ToString("X2"));
         }
         else
         {
-            GForm_Main_0.method_1("Checksum good at 0x" + CheckLocation.ToString("X") + " | Checksum: 0x" + ThisSum.ToString("X2"));
+            GForm_Main_0.method_1("Checksum good at 0x" + CheckLocation.ToString("X") + " | Checksum: 0x" + num2.ToString("X2"));
         }
         return BufferBytes;
     }
