@@ -612,7 +612,7 @@ public class GForm_Main : DarkForm
 
                         bool ECU_Unlocked = false;
 
-                        device.SetProgrammingVoltage(Pin.PIN_12, 5000);
+                        SetPin12Voltage(device, 5000);
                         //################################################################
                         //Unlocking ECU before performing any actions
                         byte[] arraySend1 = new byte[] { 0x10, 0x03 };
@@ -721,7 +721,7 @@ public class GForm_Main : DarkForm
                             TimeSpan timeSpan = TimeSpan.FromMilliseconds((double)stopwatch.ElapsedMilliseconds);
                             this.method_1("Successfully read " + this.byte_7.Length + " bytes within flash memory in " + timeSpan.Minutes + ":" + timeSpan.Seconds);
                             this.backgroundWorker_1.ReportProgress(0);
-                            device.SetProgrammingVoltage(Pin.PIN_12, -1);
+                            SetPin12Voltage(device, -1);
                         }
                     }
                 }
@@ -1332,6 +1332,19 @@ public class GForm_Main : DarkForm
         return true;
     }
 
+    //Some adapters can't output a voltage on pin 12 (ex: OBDX Pro VX), this must not stop the reading or the flashing
+    private void SetPin12Voltage(Device device, int MilliVolts)
+    {
+        try
+        {
+            device.SetProgrammingVoltage(Pin.PIN_12, MilliVolts);
+        }
+        catch (Exception ex)
+        {
+            this.method_1("Pin 12 voltage not set by this adapter, continuing without it (" + ex.Message + ")");
+        }
+    }
+
     //Return false when the battery is too low to flash. Some adapters can't measure it, flashing is allowed with these
     private bool IsBatteryGood(Device device)
     {
@@ -1410,7 +1423,7 @@ public class GForm_Main : DarkForm
                             return;
                         }
 
-                        device.SetProgrammingVoltage(Pin.PIN_12, 5000);
+                        SetPin12Voltage(device, 5000);
                         //################################################################
                         //Unlocking ECU before performing any actions
                         byte[] arraySend1 = new byte[] { 0x10, 0x03 };
@@ -1519,7 +1532,7 @@ public class GForm_Main : DarkForm
                         }
                         else
                         {
-                            device.SetProgrammingVoltage(Pin.PIN_12, 5000);
+                            SetPin12Voltage(device, 5000);
                             Stopwatch stopwatch = new Stopwatch();
 
                             bool FlashedECU = false;
@@ -1694,7 +1707,7 @@ public class GForm_Main : DarkForm
                                 FlashMessage = "Flash Finished writing!";
                             }
                             this.backgroundWorker_0.ReportProgress(0);
-                            device.SetProgrammingVoltage(Pin.PIN_12, -1);   //Set 0V on Pin12
+                            SetPin12Voltage(device, -1);   //Set 0V on Pin12
                         }
                     }
                 }
